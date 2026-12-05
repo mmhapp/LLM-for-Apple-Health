@@ -1,149 +1,134 @@
-# LLM and RAG in Apple Health
+# Apple Health: SQL, RAG, LangChain ja vektoritietokanta
 
-Use Apple Health data together with a local artificial intelligence (AI) agent based on a large language model (LLM) to support health. The agent works with cardiovascular data – heart rate variability, respiratory rate, resting heart rate, wrist temperature, blood oxygen saturation and electrocardiogram (ECG) signals. All data is processed locally, and inference is run with the local language model `smollm2:135m-instruct-q2_K`. Privacy is built in – personal data never leaves the local machine, all computation happens locally, and no data is sent to external servers. The language model compares values against baselines that are defined manually in the `health.py`. To get started, download the code, export own health data using iPhone's Health app and Shortcuts app.
+Ohjelma analysoi Apple Watchin EKG-vientejä ja päivittäisiä terveysmittauksia. Python laskee mittarit ja poikkeamat paikallisesti. Valinnainen paikallinen kielimalli tiivistää tuloksia. RAG-haussa malli saa lisäksi aiheeseen liittyviä paikallisia taustadokumentteja. Ohjelma ei tee diagnooseja.
 
----
+## Mitä asennetaan?
 
-## Instructions
+- **Python 3.10 tai uudempi** sekä projektin Python-paketit (`requirements.txt`).
+- **Ollama-sovellus** paikallista kielimallia ja tekstien upotuksia varten. Mallit ladataan kerran `ollama pull` -komennoilla.
+- **SQLiteä ei tarvitse asentaa erikseen.** Python sisältää SQLite-ajurin; mittaukset tallentuvat projektikansioon tiedostoon `health.sqlite3`.
+- **ChromaDB ei tarvitse omaa palvelinta tai Dockeria.** Python-paketti tallentaa vektori-indeksin paikalliseen `.health_chroma/`-kansioon.
 
-Install the dependencies:
+Ollama käsittelee pyynnöt paikallisesti, kun käytät paikallista Ollama-palvelinta. Älä vaihda osoitetta ulkoiseen palveluun, jos haluat pitää käsittelyn omalla koneella.
 
+## Asennus macOS:ssä
+
+Avaa Terminal ja siirry projektikansioon:
+
+```bash
+cd "/Users/mikkohapponen/Documents/Tiedostot/Koti/Projektit/LLM and RAG in Apple Health"
 ```
+
+Luo virtuaaliympäristö ja asenna paketit:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Asenna ja käynnistä Ollama. Lataa ohjelman oletuskielimalli ja upotusmalli:
+
+```bash
 ollama pull smollm2:135m-instruct-q2_K
-pip install numpy pandas requests biosppy matplotlib
+ollama pull nomic-embed-text
 ```
 
-Place `health.py` in the `Apple Health` folder.
+Varmista, että Ollama-sovellus on käynnissä. Terminalissa voit tarkistaa mallien saatavuuden komennolla `ollama list`.
 
-Open a terminal in the `Apple Health` folder and run either:
+## Tietojen sijainti ja tuonti
 
-`python health.py ekg`
+- Lisää Shortcuts-sovelluksella viedyt mittaustiedostot `watch_export/`-kansioon nimillä `ls.txt`, `hrv.txt`, `rl.txt`, `ht.txt` ja `spo.txt`.
+- Lisää Apple Health -viennin EKG-CSV-tiedostot kansioon `apple_health_export/electrocardiograms/`.
+- EKG-tiedostot analysoidaan suoraan viennistä. Päivittäiset mittaukset tuodaan automaattisesti SQLiteen `cardio`-komennon yhteydessä. Saman päivän uudelleen tuonti päivittää arvon.
+- Omat RAG-taustatiedostot voi lisätä `knowledge/`-kansioon `.md`- tai `.txt`-muodossa. Käytä vain aineistoa, jonka haluat indeksoida paikalliseen vektoritietokantaan.
 
-`python health.py cardio`
+Shortcuts-vientien odotettu rivimuoto on esimerkiksi `5.3.2025 klo 7.45, 62`. Tyhjät tai virheelliset rivit ohitetaan. Ohjelma muodostaa tiedostosta päivittäisen keskiarvon.
 
-The ECG plots will open on screen, after which the AI report is printed in the terminal.
+## Käyttö
 
+Aina uudessa Terminal-ikkunassa aktivoi ympäristö ja siirry projektikansioon:
 
-If the local language model `smollm2:135m-instruct-q2_K` is not powerful enough, download new one (for example, from HuggingFace: https://huggingface.co/models) and modify this part in the `health.py`:
-
-`DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "smollm2:135m-instruct-q2_K")`
-
-## Data exports from iPhone and Apple Watch
-
-Cardiovascular data from the Shortcuts app though these functions, output folder is watch_export/.
-
-ls: https://www.icloud.com/shortcuts/317436ba008048af9739a60e1fd5ad7d
-
-hrv: https://www.icloud.com/shortcuts/ab312e9a1a6f456399615530cf0cef7b
-
-spo: https://www.icloud.com/shortcuts/b70ecb5566f04c3e92c783e10f4b1fcf
-
-ht: https://www.icloud.com/shortcuts/a5ba727503c3492f8ef56f7246a53512
-
-rl: https://www.icloud.com/shortcuts/3915d56e11d6460e8313dd3d698860c6
-
-run: https://www.icloud.com/shortcuts/72af7521f9d54277b5c89bf346cebf76
-
-ECGs from the Health app by following these instructions, output folder is apple_health_export/.
-
-Health App – Name - Export All Health Data - Unzip to the folder apple_health_export/.
-
-## Project
-
-```
-Health Agent/
-├── health.py
-├── README.md
-├── apple_health_export/        # ECGs from the Health app
-│   └── electrocardiograms/
-│       └── ecg_*.csv
-└── watch_export/               # Cardiovascular data from the Shortcuts app
-    ├── hrv.txt
-    ├── ht.txt
-    ├── ls.txt
-    ├── rl.txt
-    └── spo.txt
+```bash
+cd "/Users/mikkohapponen/Documents/Tiedostot/Koti/Projektit/LLM and RAG in Apple Health"
+source .venv/bin/activate
 ```
 
-```
-[ Data (Apple Watch) ] ➔ [ ETL (Python) ] ➔ [ Agent (Python) ] ➔ [ LLM (Local with Ollama) ]
-                                                                                           │
-[ Outputs & Report ] ◄─────────────────────────────────────────────────────────────────────┘
-```
+Tarkastele käytettävissä olevia komentoja:
 
-**Uusi projekti: RAG + Vector Database**
-
-Koska Docker on jo tehty ML in Medical Imaging -projektiin, vaihdetaan Deployment-ideasta RAG-projektiin. Tämä on sopivan kokoinen, moderni ja täydentää erinomaisesti olemassa olevaa **LLM for Apple Health** -projektia.
-
-### Projektin nimi
-**Health-RAG** (tai `Biosignal-RAG` / `ECG-Knowledge-RAG`)
-
-### Ydinajatus (pidä pienenä)
-Rakenna paikallinen RAG-järjestelmä, joka vastaa kysymyksiin sydänsignaaleista, EKG:stä ja kardiovaskulaarisista mittareista käyttäen:
-- Vector databasea (Chroma / FAISS / LanceDB)
-- Embedding-mallia
-- Paikallista LLM:ää (sama smollm2 tai parempi, jota jo käytät)
-
-### Mitä dataa syötetään vector DB:hen (helppo alku)
-1. Omat projektidokumentit (README.md:t, notebook-yhteenvetoja)
-2. AFib-detection -projektin tulokset + feature-kuvaukset
-3. Muutama avoin EKG-/AFib-guideline tai paperin abstract (PubMed Centralista tai oma tekstitiedosto)
-4. Apple Health -agentin generoimat raportit (jos haluat)
-
-### Minimitoimiva toteutus (1–2 viikkoa)
-```
-Health-RAG/
-├── data/                  # tekstit, joita upotetaan
-├── embeddings/            # Chroma / FAISS persist
-├── app/
-│   ├── ingest.py          # dokumenttien lataus + chunking + embedding
-│   ├── retrieve.py        # similarity search
-│   └── rag_chain.py       # retrieve → prompt → LLM
-├── main.py                # CLI tai FastAPI endpoint
-├── requirements.txt
-└── README.md
+```bash
+python health.py --help
+python health.py cardio --help
 ```
 
-**Tekninen stack (pidä kevyenä):**
-- `chromadb` tai `faiss-cpu` + `sentence-transformers` (tai `nomic-embed-text`)
-- `langchain` / `llama-index` (tai ihan oma kevyt pipeline)
-- Paikallinen LLM (Ollama + smollm2 / phi-3 / qwen2.5)
-- Chunking: 400–600 tokenia, overlap 50–100
+Päivittäisten mittausten analyysi ja kielimallin tiivistelmä:
 
-### Esimerkkikysymyksiä, joihin järjestelmän pitäisi osata vastata
-- ”Mitä eroa on AFib- ja SR-signaalin HRV-piirteissä tässä datasetissä?”
-- ”Miten RMSSD ja pNN50 käyttäytyvät eteisvärinässä?”
-- ”Mitä Apple Watch -datasta voidaan päätellä, jos resting HR on korkea ja HRV matala?”
-- ”Tiivistä AFib-detection -projektin tärkeimmät löydökset.”
+```bash
+python health.py cardio
+```
 
-### Miksi tämä on hyvä portfolio-projekti
-- Näyttää, että osaat RAG-arkkitehtuurin (ei vain fine-tuningia)
-- Hyödyntää suoraan aiempia projektejasi (LLM for Apple Health + AFib)
-- Paikallinen → ei API-kustannuksia
-- Helppo laajentaa myöhemmin (hybrid search, re-ranking, agentic RAG)
+EKG-analyysi ja kuvaajat:
 
----
+```bash
+python health.py ecg
+```
 
-Haluatko, että teen valmiin projektirakenteen + `ingest.py` + `rag_chain.py` -pohjat + selkeän README:n, vai haluatko ensin tarkentaa domainia (pelkkä EKG/AFib vs. laajemmin kaikki biosignaaliprojektit)?
+Analysoi kolme uusinta EKG:tä tulostamatta kuvaajia tai käyttämättä kielimallia:
 
-2. RAG Apple Health -projektiinKansio: LLM-for-Apple-Health-RAG/TextLLM-for-Apple-Health-RAG/
-├── knowledge/                 # valmiit knowledge-tiedostot
-│   ├── hrv_basics.txt
-│   ├── afib_ecg.txt
-│   └── cardio_metrics.txt
-├── rag/
-│   ├── vectorstore.py         # ChromaDB
-│   ├── ingest.py              # chunk + embed
-│   └── rag_chain.py           # retrieve + prompt
-├── rag_integration_notes.md   # tarkat muutokset health.py:hyn
-└── README.mdKäyttö:
-Kopioi rag/ ja knowledge/ alkuperäiseen LLM-for-Apple-Health -repoon.
-pip install chromadb
-python -m rag.ingest
-Lisää health.py:hyn --rag -lippu (ohjeet tiedostossa rag_integration_notes.md)
-Aja: python health.py cardio --chat --rag
-Agentti hakee nyt relevantit kappaleet HRV:stä, AFib:stä ja mittareista ennen kuin vastaa Ollama-mallilla.
+```bash
+python health.py ecg --latest 3 --no-plot --no-llm
+```
 
-! Lisäys: RAG, Vector Database, Deployment, Shipping
+Rakenna RAG-indeksi `knowledge/`-tiedostoista. Aja tämä uudelleen, kun lisäät tai muokkaat taustatiedostoja:
 
-! Notes: Tehokkaampi llm, Lisää SQL, Lisää RAG, Lisää vector database
+```bash
+python health.py ingest
+```
+
+Kysy mittaustuloksista käyttäen RAG-hakua:
+
+```bash
+python health.py cardio --rag --question "Mitä näistä viime päivien mittauksista voi päätellä?"
+```
+
+Aloita keskustelu RAG-haun kanssa:
+
+```bash
+python health.py cardio --rag --chat
+```
+
+RAG vaatii ensin `ingest`-komennon. Indeksissä käytetään oletuksena Ollaman `nomic-embed-text`-mallia sekä ohjelman oletuskielimallia vastausten muodostamiseen. Mallin voi vaihtaa `--model`- ja upotusmallin `--embedding-model`-valinnalla; saman upotusmallin pitää olla käytössä sekä indeksoinnissa että haussa.
+
+Muita hyödyllisiä valintoja:
+
+```bash
+python health.py cardio --window 7
+python health.py cardio --baseline ls=62 --baseline hrv=50
+python health.py cardio --no-llm
+python health.py cardio --db /polku/omaan/health.sqlite3
+```
+
+`--no-llm` näyttää Pythonin laskeman raportin ilman Ollamaa. Tällöin RAG ei ole käytössä. SQLite-tietokantatiedoston voi poistaa, jos haluat aloittaa mittausten tallennuksen alusta; seuraava analyysiajo luo sen uudelleen lähdetiedostoista.
+
+## Miten osat toimivat yhdessä?
+
+1. **SQL / SQLite:** `cardio` tuo päivittäiset numeeriset havainnot SQLite-tauluun ja hakee analyysin aineiston SQL:llä. Tietokanta on tiedosto `health.sqlite3`.
+2. **Vector database / Chroma:** `ingest` pilkkoo `knowledge/`-tekstit, laskee niille upotukset paikallisella Ollamalla ja tallentaa ne `.health_chroma/`-hakemistoon.
+3. **RAG:** `cardio --rag` hakee kysymystä vastaavat tekstijaksot Chroma-tietokannasta ja antaa ne sekä SQLite-tulokset kielimallille kontekstiksi.
+4. **LangChain:** yhdistää haetun kontekstin, promptin ja Ollama-kielimallin kutsun. Ilman `--rag`-valintaa tavallinen mittausraportti toimii edelleen ilman LangChain-hakua.
+
+RAG-konteksti ei muuta Pythonin laskemia mittaustuloksia. Kysymyksiin vastaava malli voi silti erehtyä; tarkista luvut raportista ja pyydä terveyteen liittyvissä huolissa neuvoa terveydenhuollosta.
+
+## Paikalliset tiedostot
+
+```text
+health.py                 komentoriviohjelma ja analyysit
+rag.py                    Chroma-, LangChain- ja RAG-toiminnot
+requirements.txt          Python-riippuvuudet
+health.sqlite3            paikallinen mittausten SQLite-tietokanta (luodaan ajossa)
+.health_chroma/           paikallinen RAG-vektori-indeksi (luodaan ingest-komennolla)
+knowledge/                indeksoitavat Markdown- ja tekstitiedostot
+watch_export/             Shortcuts-mittaustiedostot
+apple_health_export/      Apple Health -vienti ja EKG-tiedostot
+```

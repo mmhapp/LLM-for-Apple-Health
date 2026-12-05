@@ -1,0 +1,9 @@
+numpy
+pandas
+requests
+biosppy
+matplotlib
+chromadb
+langchain-core
+langchain-chroma
+langchain-ollama

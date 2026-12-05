@@ -15,6 +15,7 @@ import csv
 import json
 import os
 import re
+import sqlite3
 import sys
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -33,6 +34,7 @@ DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_ECG_DIR = BASE_DIR / "apple_health_export" / "electrocardiograms"
 DEFAULT_WATCH_DIR = BASE_DIR / "watch_export"
+DEFAULT_DB = BASE_DIR / "health.sqlite3"
 
 DEFAULT_FS = 512            # Hz, used if the file does not state a sampling rate
 MIN_AMPLITUDE_UV = 100      # below this the signal quality is "Weak"
@@ -370,7 +372,62 @@ def load_metric(path: Path) -> pd.Series:
     return frame.groupby(frame.timestamp.dt.date).value.mean().rename(path.stem)
 
 
-def load_metrics(data_dir: Path) -> dict[str, pd.Series]:
+def store_metric_series(db_path: Path, series_by_key: dict[str, pd.Series]) -> None:
+    """Persist parsed daily observations in a local SQLite database."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS metric_observations (
+                metric_key TEXT NOT NULL,
+                observed_on TEXT NOT NULL,
+                value REAL NOT NULL,
+                source TEXT NOT NULL,
+                PRIMARY KEY (metric_key, observed_on)
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_metric_observations_date
+            ON metric_observations(observed_on, metric_key)
+        """)
+        for key, series in series_by_key.items():
+            # Each supplied export is authoritative for its metric, so removed
+            # rows in a refreshed export do not linger in the database.
+            connection.execute("DELETE FROM metric_observations WHERE metric_key = ?", (key,))
+            connection.executemany("""
+                INSERT INTO metric_observations(metric_key, observed_on, value, source)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(metric_key, observed_on) DO UPDATE SET
+                    value=excluded.value, source=excluded.source
+            """, [
+                (key, pd.Timestamp(day).date().isoformat(), float(value), key)
+                for day, value in series.items()
+            ])
+
+
+def read_metric_series(db_path: Path, keys: list[str]) -> dict[str, pd.Series]:
+    """Load persisted observations from SQLite, ordered by date."""
+    placeholders = ",".join("?" for _ in keys)
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT metric_key, observed_on, value FROM metric_observations "
+            f"WHERE metric_key IN ({placeholders}) ORDER BY observed_on",
+            keys,
+        ).fetchall()
+    grouped: dict[str, list[tuple[date, float]]] = {key: [] for key in keys}
+    for key, observed_on, value in rows:
+        grouped[key].append((date.fromisoformat(observed_on), value))
+    return {
+        key: pd.Series(
+            [value for _, value in observations],
+            index=[day for day, _ in observations],
+            name=key,
+            dtype="float64",
+        )
+        for key, observations in grouped.items() if observations
+    }
+
+
+def load_metrics(data_dir: Path, db_path: Path = DEFAULT_DB) -> dict[str, pd.Series]:
     data: dict[str, pd.Series] = {}
     for key in METRICS:
         path = data_dir / f"{key}.txt"
@@ -380,9 +437,13 @@ def load_metrics(data_dir: Path) -> dict[str, pd.Series]:
             data[key] = load_metric(path)
         except ValueError as exc:
             log(f"Skipping {key}: {exc}")
-    if not data:
-        raise FileNotFoundError(f"No valid metric files found in '{data_dir}'.")
-    return data
+    # Keep the text exports as the import source of truth; SQLite provides the
+    # queryable, deduplicated store used by the analysis.
+    store_metric_series(db_path, data)
+    stored = read_metric_series(db_path, list(METRICS)) if db_path.exists() else {}
+    if not stored:
+        raise FileNotFoundError(f"No valid metric files found in '{data_dir}' or '{db_path}'.")
+    return stored
 
 
 def is_flagged(cfg: MetricConfig, delta: float, baseline: float) -> bool:
@@ -459,7 +520,7 @@ Request: {question}"""
 def run_cardio(args: argparse.Namespace) -> int:
     try:
         overrides = parse_baselines(args.baseline)
-        data = load_metrics(args.dir.expanduser())
+        data = load_metrics(args.dir.expanduser(), args.db.expanduser())
     except (FileNotFoundError, ValueError) as exc:
         log(f"Error: {exc}")
         return 1
@@ -474,7 +535,20 @@ def run_cardio(args: argparse.Namespace) -> int:
         return 0
 
     def ask(question: str) -> str:
-        return ollama_generate(cardio_prompt(results, question), args.model, args.host)
+        prompt = cardio_prompt(results, question)
+        if args.rag:
+            try:
+                from rag import answer_with_rag
+                return answer_with_rag(
+                    question=question,
+                    health_data=deterministic_report(results),
+                    model=args.model,
+                    host=args.host,
+                    embedding_model=args.embedding_model,
+                )
+            except (ImportError, RuntimeError, ValueError) as exc:
+                raise LlmError(str(exc)) from exc
+        return ollama_generate(prompt, args.model, args.host)
 
     question = args.question or f"Summarize the data from the last {args.window} days and give the next step."
     try:
@@ -531,14 +605,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     cardio = sub.add_parser("cardio", help="Analyze general health metrics")
     cardio.add_argument("--dir", type=Path, default=DEFAULT_WATCH_DIR, help="Health metrics directory")
+    cardio.add_argument("--db", type=Path, default=DEFAULT_DB,
+                        help="Local SQLite database for imported metric observations")
     cardio.add_argument("--window", type=positive_int, default=3, help="Number of days to analyze")
     cardio.add_argument("--baseline", action="append", default=[], metavar="KEY=VALUE",
                         help="Override the baseline in code, e.g. --baseline ls=62 (repeatable)")
     cardio.add_argument("--question", help="Question for the language model")
     cardio.add_argument("--chat", action="store_true", help="Start an interactive chat")
+    cardio.add_argument("--rag", action="store_true",
+                        help="Use the local LangChain + Chroma knowledge retriever")
+    cardio.add_argument("--embedding-model", default="nomic-embed-text",
+                        help="Ollama embedding model used by the RAG index")
     cardio.add_argument("--no-llm", action="store_true", help="Skip the language model report")
     cardio.set_defaults(func=run_cardio)
+
+    ingest = sub.add_parser("ingest", help="Build the local RAG index from knowledge/")
+    ingest.add_argument("--host", default=DEFAULT_HOST, help="Ollama server address")
+    ingest.add_argument("--embedding-model", default="nomic-embed-text",
+                        help="Ollama embedding model")
+    ingest.set_defaults(func=run_ingest)
     return parser
+
+
+def run_ingest(args: argparse.Namespace) -> int:
+    try:
+        from rag import ingest_knowledge
+        count = ingest_knowledge(args.host, args.embedding_model)
+    except (ImportError, RuntimeError, ValueError) as exc:
+        log(f"Error: {exc}")
+        return 1
+    print(f"Indexed {count} text chunks in the local Chroma database.")
+    return 0
 
 
 def main() -> int:

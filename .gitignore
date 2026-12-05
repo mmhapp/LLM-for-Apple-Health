@@ -1,3 +1,9 @@
 apple_health_export/
 watch_export/
 Baseline.txt
+health.sqlite3
+health.sqlite3-shm
+health.sqlite3-wal
+.health_chroma/
+.venv/
+__pycache__/
